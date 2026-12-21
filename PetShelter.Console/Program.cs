@@ -1,90 +1,73 @@
+using System.Collections.Concurrent;
 using System.Text;
-using PetShelter.Common.Extensions;
 using PetShelter.Common.Models;
 using PetShelter.Common.Services;
+using PetShelter.ConsoleApp;
+
+const int count = 2000;
+const string filePath = "animals.json";
 
 Console.OutputEncoding = Encoding.UTF8;
 Console.WriteLine(Animal.ShelterName);
 
-ICrudService<Animal> animals = new CrudService<Animal>();
-ICrudService<Adopter> adopters = new CrudService<Adopter>();
-ICrudService<AdoptionContract> contracts = new CrudService<AdoptionContract>();
+var service = new CrudServiceAsync<Animal>(filePath);
 
-PrintHeader("1. Create: додаємо тварин");
-var rex = new Dog("Рекс", 3, 28.5, "вівчарка", isTrained: true, walksPerDay: 3);
-var bim = new Dog("Бім", 9, 12, "такса", isTrained: false, walksPerDay: 2);
-var murka = new Cat("Мурка", 2, 4.2, "триколірна", isSterilized: true, isIndoor: true);
-var snizhok = new Cat("Сніжок", 0, 1.1, "біле", isSterilized: false, isIndoor: true);
-animals.Create(rex);
-animals.Create(bim);
-animals.Create(murka);
-animals.Create(snizhok);
-Console.WriteLine($"Зареєстровано тварин: {Animal.GetRegisteredCount()}");
-
-PrintHeader("2. ReadAll: усі тварини");
-PrintAll(animals.ReadAll());
-
-PrintHeader("3. Read: пошук за Id");
-var found = animals.Read(murka.Id);
-Console.WriteLine($"Id: {found.Id}");
-Console.WriteLine($"{found.Name} каже: {found.MakeSound()}");
-Console.WriteLine($"Вікова категорія: {found.GetAgeCategory()}");
-
-PrintHeader("4. Update: Бім підріс і пройшов дресирування");
-Console.WriteLine($"До:    {animals.Read(bim.Id)}");
-// новий об'єкт з тим самим Id замінює старий
-animals.Update(new Dog
+PrintHeader($"1. Паралельне створення {count} тварин");
+var threadIds = new ConcurrentDictionary<int, bool>();
+await Parallel.ForEachAsync(Enumerable.Range(0, count), async (_, _) =>
 {
-    Id = bim.Id,
-    Name = bim.Name,
-    Age = 10,
-    WeightKg = 12.6,
-    Breed = bim.Breed,
-    IsTrained = true,
-    WalksPerDay = bim.WalksPerDay
+    threadIds.TryAdd(Environment.CurrentManagedThreadId, true);
+    await service.CreateAsync(Animal.CreateNew());
 });
-Console.WriteLine($"Після: {animals.Read(bim.Id)}");
+Console.WriteLine($"Тварин у сервісі: {service.Count()}");
+Console.WriteLine($"Лічильник Animal: {Animal.GetRegisteredCount()}");
+Console.WriteLine($"Задіяно потоків:  {threadIds.Count}");
 
-PrintHeader("5. Подія: тварину забирають додому");
-var olena = new Adopter("Олена Коваль", "+380 00 000 00 00", "Полтава");
-adopters.Create(olena);
+PrintHeader("2. Мінімум, максимум і середнє (LINQ)");
+PrintStats("Вік усіх тварин, років", service.Select(a => (double)a.Age));
+PrintStats("Вага собак, кг", service.OfType<Dog>().Select(d => d.WeightKg));
+PrintStats("Вага котів, кг", service.OfType<Cat>().Select(c => c.WeightKg));
+PrintStats("Прогулянок собак на день", service.OfType<Dog>().Select(d => (double)d.WalksPerDay));
 
-var chosen = animals.Read(bim.Id);
-// підписка на подію: іменований метод і лямбда-вираз
-chosen.Adopted += OnAnimalAdopted;
-chosen.Adopted += (animal, adopter) => contracts.Create(new AdoptionContract(animal, adopter));
-chosen.Adopt(olena);
-PrintAll(contracts.ReadAll());
-
-Console.WriteLine("Ще шукають дім:");
-PrintAll(animals.ReadAll().OnlyAvailable());
-
-PrintHeader("6. Remove: видаляємо Рекса");
-animals.Remove(rex);
-PrintAll(animals.ReadAll());
-
-try
+PrintHeader("3. Пагінація: по 3 тварини на сторінці");
+for (var page = 1; page <= 2; page++)
 {
-    animals.Read(rex.Id);
-}
-catch (KeyNotFoundException ex)
-{
-    Console.WriteLine($"Очікувана помилка: {ex.Message}");
+    Console.WriteLine($"Сторінка {page}:");
+    foreach (var animal in await service.ReadAllAsync(page, 3))
+        Console.WriteLine($" - {animal}");
 }
 
-PrintHeader("7. Save та Load: збереження у файл");
-const string filePath = "animals.json";
-animals.Save(filePath);
-Console.WriteLine($"Збережено у файл {filePath}");
+PrintHeader("4. ReadAsync, UpdateAsync, RemoveAsync");
+var first = (await service.ReadAllAsync(1, 1)).Single();
+var found = await service.ReadAsync(first.Id);
+Console.WriteLine($"Знайдено:           {found}");
 
-ICrudService<Animal> restored = new CrudService<Animal>();
-restored.Load(filePath);
-Console.WriteLine("Завантажено в новий сервіс:");
-PrintAll(restored.ReadAll());
+found.Age++;
+Console.WriteLine($"Оновлено:           {await service.UpdateAsync(found)}, новий вік: {(await service.ReadAsync(found.Id)).Age}");
+Console.WriteLine($"Видалено:           {await service.RemoveAsync(found)}");
+Console.WriteLine($"Видалено повторно:  {await service.RemoveAsync(found)}");
+Console.WriteLine($"Залишилося тварин:  {service.Count()}");
 
-// обробник події, сигнатура збігається з делегатом AnimalAdoptedHandler
-static void OnAnimalAdopted(Animal animal, Adopter adopter) =>
-    Console.WriteLine($"{animal.Name} їде додому! Новий власник: {adopter}");
+PrintHeader("5. SaveAsync: збереження у файл");
+Console.WriteLine($"Збережено: {await service.SaveAsync()}, файл: {service.FilePath}");
+var restored = new CrudServiceAsync<Animal>(filePath);
+await restored.LoadAsync();
+Console.WriteLine($"Завантажено назад: {restored.Count()} (собак: {restored.OfType<Dog>().Count()}, котів: {restored.OfType<Cat>().Count()})");
+
+PrintHeader("6. Синхронізація: lock");
+SyncExamples.ShowLock();
+
+PrintHeader("7. Синхронізація: Interlocked");
+SyncExamples.ShowInterlocked();
+
+PrintHeader("8. Синхронізація: Semaphore");
+SyncExamples.ShowSemaphore();
+
+PrintHeader("9. Синхронізація: AutoResetEvent");
+SyncExamples.ShowAutoResetEvent();
+
+PrintHeader("10. Синхронізація: ManualResetEventSlim");
+SyncExamples.ShowManualResetEvent();
 
 static void PrintHeader(string text)
 {
@@ -92,8 +75,8 @@ static void PrintHeader(string text)
     Console.WriteLine($"=== {text} ===");
 }
 
-static void PrintAll<T>(IEnumerable<T> items)
+static void PrintStats(string name, IEnumerable<double> source)
 {
-    foreach (var item in items)
-        Console.WriteLine($" - {item}");
+    var values = source.ToList();
+    Console.WriteLine($"{name,-26} мін: {values.Min(),5:F1}  макс: {values.Max(),5:F1}  середнє: {values.Average(),5:F2}");
 }

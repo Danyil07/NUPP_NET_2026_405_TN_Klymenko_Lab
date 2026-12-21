@@ -28,6 +28,9 @@ public class AdoptionContract : IEntity
     public static decimal CalculateFee(Animal animal) =>
         animal.Age >= 8 ? BaseFee / 2 : BaseFee;
 
+    // статичний метод: створює договір для згенерованих тварини та власника
+    public static AdoptionContract CreateNew() => new(Animal.CreateNew(), Adopter.CreateNew());
+
     public override string ToString() =>
         $"Договір від {SignedAt:dd.MM.yyyy}, внесок: {Fee} грн";
 }

@@ -51,11 +51,16 @@ public abstract class Animal : IEntity
         Name = name;
         Age = age;
         WeightKg = weightKg;
-        _registeredCount++;
+        // атомарне збільшення: конструктор можуть одночасно викликати кілька потоків
+        Interlocked.Increment(ref _registeredCount);
     }
 
     // статичний метод
-    public static int GetRegisteredCount() => _registeredCount;
+    public static int GetRegisteredCount() => Volatile.Read(ref _registeredCount);
+
+    // статичний метод: створює випадкову тварину (собаку або кота)
+    public static Animal CreateNew() =>
+        Random.Shared.Next(2) == 0 ? Dog.CreateNew() : Cat.CreateNew();
 
     // абстрактний метод: кожен нащадок реалізує його по-своєму
     public abstract string MakeSound();
